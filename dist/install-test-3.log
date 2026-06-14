@@ -1,0 +1,102 @@
+﻿2026-06-14 21:46:30.019   Log opened. (Time zone: UTC+01:00)
+2026-06-14 21:46:30.019   Setup version: Inno Setup version 6.7.3
+2026-06-14 21:46:30.019   Original Setup EXE: D:\Dev\Claude\General\motionease-uxp\dist\MotionEase-Premiere-Setup-v1.0.0.exe
+2026-06-14 21:46:30.019   Setup command line: /SL5="$8B0AC0,11620758,893952,D:\Dev\Claude\General\motionease-uxp\dist\MotionEase-Premiere-Setup-v1.0.0.exe" /SPAWNWND=$5B1274 /FIRSTWND=$1410EE2 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="D:\Dev\Claude\General\motionease-uxp\dist\install-test-3.log" 
+2026-06-14 21:46:30.019   Compatibility mode: Yes (DetectorsAppHealth Installer)
+2026-06-14 21:46:30.019   Windows version: 10.0.26200
+2026-06-14 21:46:30.019   Windows architecture: x64 (64-bit)
+2026-06-14 21:46:30.019   Machine types supported by system: x86 x64
+2026-06-14 21:46:30.019   User privileges: Administrative
+2026-06-14 21:46:30.022   Administrative install mode: Yes
+2026-06-14 21:46:30.022   Install mode root key: HKEY_LOCAL_MACHINE
+2026-06-14 21:46:30.022   64-bit install mode: No
+2026-06-14 21:46:30.022   RedirectionGuard status for current process: Enabled in enforcing mode
+2026-06-14 21:46:30.025   Created protected temporary directory: C:\Users\james\AppData\Local\Temp\is-2QF4ZX2T8Z.tmp
+2026-06-14 21:46:30.334   Found 1 files to register with RestartManager.
+2026-06-14 21:46:30.334   Calling RestartManager's RmGetList.
+2026-06-14 21:46:30.352   RmGetList finished successfully.
+2026-06-14 21:46:30.352   RestartManager found no applications using one of our files.
+2026-06-14 21:46:30.371   Starting the installation process.
+2026-06-14 21:46:30.398   Directory for uninstall files: C:\Program Files\MotionEase
+2026-06-14 21:46:30.409   Will append to existing uninstall log: C:\Program Files\MotionEase\unins000.dat
+2026-06-14 21:46:30.413   -- File entry --
+2026-06-14 21:46:30.423   Dest filename: C:\Program Files\MotionEase\unins000.exe
+2026-06-14 21:46:30.426   Time stamp of our file: 2026-06-14 21:46:29.727
+2026-06-14 21:46:30.426   Dest file exists.
+2026-06-14 21:46:30.427   Time stamp of existing file: 2026-06-14 21:39:54.641
+2026-06-14 21:46:30.427   Version of our file: 51.1054.0.0
+2026-06-14 21:46:30.427   Version of existing file: 51.1054.0.0
+2026-06-14 21:46:30.427   Installing the file.
+2026-06-14 21:46:30.453   Leaving temporary file in place for now.
+2026-06-14 21:46:30.464   -- File entry --
+2026-06-14 21:46:30.472   Dest filename: C:\Program Files\MotionEase\motionease-server.exe
+2026-06-14 21:46:30.472   Time stamp of our file: 2026-06-14 21:39:40.000
+2026-06-14 21:46:30.472   Dest file exists.
+2026-06-14 21:46:30.472   Time stamp of existing file: 2026-06-14 21:23:08.000
+2026-06-14 21:46:30.472   Installing the file.
+2026-06-14 21:46:31.424   Successfully installed the file.
+2026-06-14 21:46:31.426   -- File entry --
+2026-06-14 21:46:31.427   Dest filename: C:\Program Files\MotionEase\service-entry.js
+2026-06-14 21:46:31.427   Time stamp of our file: 2026-06-14 21:45:36.000
+2026-06-14 21:46:31.427   Installing the file.
+2026-06-14 21:46:31.427   Successfully installed the file.
+2026-06-14 21:46:31.427   -- File entry --
+2026-06-14 21:46:31.429   Dest filename: C:\Program Files\MotionEase\motionease-plugin.ccx
+2026-06-14 21:46:31.429   Time stamp of our file: 2026-06-14 21:23:00.000
+2026-06-14 21:46:31.429   Dest file exists.
+2026-06-14 21:46:31.429   Time stamp of existing file: 2026-06-14 21:23:00.000
+2026-06-14 21:46:31.429   Installing the file.
+2026-06-14 21:46:31.430   Successfully installed the file.
+2026-06-14 21:46:31.430   -- Icon entry --
+2026-06-14 21:46:31.430   Dest filename: C:\ProgramData\Microsoft\Windows\Start Menu\Programs\MotionEase for Premiere\Uninstall MotionEase for Premiere.lnk
+2026-06-14 21:46:31.431   Creating the icon.
+2026-06-14 21:46:31.503   Successfully created the icon.
+2026-06-14 21:46:31.575   -- Icon entry --
+2026-06-14 21:46:31.575   Dest filename: C:\Users\Public\Desktop\MotionEase Dashboard.url
+2026-06-14 21:46:31.576   Creating the icon.
+2026-06-14 21:46:31.577   Successfully created the icon.
+2026-06-14 21:46:31.772   -- Registry entry --
+2026-06-14 21:46:31.772   Key: HKEY_LOCAL_MACHINE\Software\MotionEase
+2026-06-14 21:46:31.772   Value name: InstallDir
+2026-06-14 21:46:31.772   Creating or opening the key.
+2026-06-14 21:46:31.772   Creating or setting the value.
+2026-06-14 21:46:31.772   Successfully created or set the value.
+2026-06-14 21:46:31.772   -- Registry entry --
+2026-06-14 21:46:31.772   Key: HKEY_LOCAL_MACHINE\Software\MotionEase
+2026-06-14 21:46:31.772   Value name: Version
+2026-06-14 21:46:31.772   Creating or opening the key.
+2026-06-14 21:46:31.772   Creating or setting the value.
+2026-06-14 21:46:31.772   Successfully created or set the value.
+2026-06-14 21:46:31.772   Saving uninstall information.
+2026-06-14 21:46:31.772   Renaming uninstaller.
+2026-06-14 21:46:31.774   Deleting uninstall key left over from previous administrative 32-bit install.
+2026-06-14 21:46:31.775   Creating new uninstall key: HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B2F4A3C1-7D8E-4F2A-9B3C-1E5D6A7F8B9C}}_is1
+2026-06-14 21:46:31.775   Writing uninstall key values.
+2026-06-14 21:46:31.776   Detected previous non administrative install? No
+2026-06-14 21:46:31.776   Detected previous administrative 64-bit install? No
+2026-06-14 21:46:31.780   Installation process succeeded.
+2026-06-14 21:46:31.796   -- Run entry --
+2026-06-14 21:46:31.796   Run as: Current user
+2026-06-14 21:46:31.796   Type: Exec
+2026-06-14 21:46:31.796   Filename: C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe
+2026-06-14 21:46:31.796   Parameters: /install "C:\Program Files\MotionEase\motionease-plugin.ccx"
+2026-06-14 21:46:32.590   Process exit code: 0
+2026-06-14 21:46:32.590   -- Run entry --
+2026-06-14 21:46:32.591   Run as: Current user
+2026-06-14 21:46:32.591   Type: Exec
+2026-06-14 21:46:32.591   Filename: C:\Program Files\MotionEase\motionease-server.exe
+2026-06-14 21:46:32.591   Parameters: --install-service
+2026-06-14 21:46:34.674   Process exit code: 1
+2026-06-14 21:46:34.674   -- Run entry --
+2026-06-14 21:46:34.674   Run as: Current user
+2026-06-14 21:46:34.674   Type: Exec
+2026-06-14 21:46:34.674   Filename: net
+2026-06-14 21:46:34.674   Parameters: start "motioneaserenderserver.exe"
+2026-06-14 21:46:34.822   Process exit code: 2
+2026-06-14 21:46:34.822   -- Run entry --
+2026-06-14 21:46:34.822   Run as: Current user
+2026-06-14 21:46:34.822   Type: ShellExec
+2026-06-14 21:46:34.822   Filename: https://motionease.app/installed
+2026-06-14 21:46:34.910   Need to restart Windows? No
+2026-06-14 21:46:34.931   Deinitializing Setup.
+2026-06-14 21:46:34.960   Log closed.

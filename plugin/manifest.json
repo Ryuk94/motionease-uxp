@@ -1,0 +1,52 @@
+{
+  "id": "com.motionease.premiere-plugin",
+  "name": "MotionEase",
+  "version": "1.0.0",
+  "manifestVersion": 5,
+  "main": "index.html",
+
+  "host": [
+    {
+      "app": "PPRO",
+      "minVersion": "25.0",
+      "maxVersion": "99.9"
+    }
+  ],
+
+  "entrypoints": [
+    {
+      "type": "panel",
+      "id": "motionease-panel",
+      "label": {
+        "default": "MotionEase"
+      },
+      "icons": [
+        {
+          "width": 23,
+          "height": 23,
+          "path": "assets/icon-23.png",
+          "scale": [1, 2],
+          "theme": ["darkest", "dark", "medium", "lightest", "light", "all"]
+        }
+      ],
+      "minimumSize": { "width": 320, "height": 480 },
+      "preferredSize": { "width": 380, "height": 640 },
+      "maximumSize": { "width": 900, "height": 1400 }
+    }
+  ],
+
+  "requiredPermissions": {
+    "network": {
+      "domains": [
+        "https://motionease.app",
+        "https://clerk.motionease.app",
+        "http://localhost:3847"
+      ]
+    },
+    "clipboard": "readAndWrite",
+    "localFileSystem": "plugin",
+    "ipc": {
+      "enablePluginCommunication": false
+    }
+  }
+}

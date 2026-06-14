@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MotionEase</title>
+  <!--
+    Spectrum Web Components are loaded by UXP's runtime automatically.
+    You do NOT need to import them — they're available as custom elements.
+    Only import your own bundled JS.
+  -->
+  <style>
+    /* Reset — UXP panels inherit Premiere's dark theme by default */
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Adobe Clean', sans-serif;
+      background: var(--spectrum-gray-75, #1e1e1e);
+      color: var(--spectrum-gray-800, #e8e8e8);
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    #root {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <!-- Bundled output from webpack/vite -->
+  <script src="dist/bundle.js"></script>
+</body>
+</html>

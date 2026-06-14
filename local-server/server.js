@@ -1,0 +1,410 @@
+/**
+ * MotionEase Local Render Server
+ * Runs as a Windows Service on 127.0.0.1:3847
+ *
+ * Responsibilities:
+ *   1. Receive auth token from browser callback (Clerk PKCE flow)
+ *   2. Validate token + check credits via motionease.app API
+ *   3. Spawn `npx remotion render` and stream progress via SSE
+ *   4. Return the output .mov file path to the UXP panel
+ */
+
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+// ─── Config ────────────────────────────────────────────────────────────────
+const PORT = 3847;
+const HOST = '127.0.0.1';           // NEVER bind to 0.0.0.0
+const MOTIONEASE_API = process.env.MOTIONEASE_API_URL || 'https://motionease.app';
+const TOKEN_FILE = path.join(os.homedir(), '.motionease', 'session.enc');
+const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || deriveEncryptionKey();
+const DEFAULT_OUTPUT_DIR = path.join(os.homedir(), 'Desktop', 'MotionEase Renders');
+
+// Active jobs map: jobId → { proc, subscribers, status }
+const jobs = new Map();
+
+// ─── Helpers ────────────────────────────────────────────────────────────────
+
+function deriveEncryptionKey() {
+  // Derive a machine-specific key from the Windows machine GUID (stable per install)
+  const machineId = process.env.COMPUTERNAME || os.hostname() || 'motionease';
+  return crypto.createHash('sha256').update(machineId + 'motionease-salt-v1').digest('hex').slice(0, 32);
+}
+
+function encryptToken(plaintext) {
+  const iv = crypto.randomBytes(16);
+  const cipher = crypto.createCipheriv('aes-256-cbc', Buffer.from(ENCRYPTION_KEY), iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  return iv.toString('hex') + ':' + encrypted.toString('hex');
+}
+
+function decryptToken(ciphertext) {
+  const [ivHex, encHex] = ciphertext.split(':');
+  const iv = Buffer.from(ivHex, 'hex');
+  const decipher = crypto.createDecipheriv('aes-256-cbc', Buffer.from(ENCRYPTION_KEY), iv);
+  const decrypted = Buffer.concat([decipher.update(Buffer.from(encHex, 'hex')), decipher.final()]);
+  return decrypted.toString('utf8');
+}
+
+function saveToken(token, user) {
+  fs.mkdirSync(path.dirname(TOKEN_FILE), { recursive: true });
+  const payload = JSON.stringify({ token, user, savedAt: Date.now() });
+  fs.writeFileSync(TOKEN_FILE, encryptToken(payload), 'utf8');
+}
+
+function loadToken() {
+  try {
+    const raw = fs.readFileSync(TOKEN_FILE, 'utf8');
+    return JSON.parse(decryptToken(raw));
+  } catch {
+    return null;
+  }
+}
+
+function clearToken() {
+  try { fs.unlinkSync(TOKEN_FILE); } catch {}
+}
+
+async function validateWithAPI(token) {
+  const res = await fetch(`${MOTIONEASE_API}/api/desktop/validate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) return null;
+  return res.json(); // { user: { id, email }, creditsRemaining }
+}
+
+async function deductCredit(token) {
+  const res = await fetch(`${MOTIONEASE_API}/api/desktop/deduct`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ amount: 1 }),
+  });
+  if (!res.ok) throw new Error('Failed to deduct credit');
+  return res.json(); // { creditsRemaining }
+}
+
+// ─── Express App ─────────────────────────────────────────────────────────────
+
+const app = express();
+
+// Only allow requests from UXP (no origin header) or localhost
+app.use(cors({
+  origin: (origin, cb) => {
+    // UXP panels send no origin header; localhost tools do
+    if (!origin || origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1')) {
+      cb(null, true);
+    } else {
+      cb(new Error('Not allowed by CORS'));
+    }
+  },
+  credentials: true,
+}));
+
+app.use(express.json());
+
+// ─── Routes ──────────────────────────────────────────────────────────────────
+
+// Health check — UXP polls this to know the server is running
+app.get('/health', (req, res) => {
+  res.json({ status: 'ok', version: '1.0.0' });
+});
+
+// Check current auth state
+app.get('/auth-status', async (req, res) => {
+  const stored = loadToken();
+  if (!stored) return res.json({ authenticated: false });
+
+  // Validate the stored token with the API
+  try {
+    const data = await validateWithAPI(stored.token);
+    if (!data) {
+      clearToken();
+      return res.json({ authenticated: false, reason: 'expired' });
+    }
+    return res.json({
+      authenticated: true,
+      user: { ...data.user, creditsRemaining: data.creditsRemaining },
+    });
+  } catch {
+    return res.json({ authenticated: false, reason: 'network_error' });
+  }
+});
+
+// Receive auth token from browser callback (called by motionease.app/desktop-auth)
+app.post('/auth-callback', async (req, res) => {
+  const { token } = req.body;
+  if (!token) return res.status(400).json({ error: 'No token provided' });
+
+  try {
+    const data = await validateWithAPI(token);
+    if (!data) return res.status(401).json({ error: 'Invalid token' });
+    saveToken(token, data.user);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Validation failed: ' + err.message });
+  }
+});
+
+// Sign out
+app.post('/auth-signout', (req, res) => {
+  clearToken();
+  res.json({ ok: true });
+});
+
+// Default output dir
+app.get('/default-output-dir', (req, res) => {
+  res.json({ path: DEFAULT_OUTPUT_DIR });
+});
+
+// ─── Render endpoint ─────────────────────────────────────────────────────────
+
+app.post('/render', async (req, res) => {
+  const stored = loadToken();
+  if (!stored) return res.status(401).json({ error: 'Not authenticated' });
+
+  const {
+    compositionId,
+    bundleUrl,
+    inputProps = {},
+    outputDir = DEFAULT_OUTPUT_DIR,
+    filename,
+    proResProfile = 'standard',
+  } = req.body;
+
+  if (!compositionId) return res.status(400).json({ error: 'compositionId is required' });
+
+  // Validate + deduct credit
+  let creditData;
+  try {
+    const valid = await validateWithAPI(stored.token);
+    if (!valid) { clearToken(); return res.status(401).json({ error: 'Session expired' }); }
+    if (valid.creditsRemaining <= 0) return res.status(402).json({ error: 'Insufficient credits' });
+    creditData = await deductCredit(stored.token);
+  } catch (err) {
+    return res.status(500).json({ error: 'Credit check failed: ' + err.message });
+  }
+
+  // Create output directory
+  fs.mkdirSync(outputDir, { recursive: true });
+
+  const outputFilename = filename || `motionease-${compositionId}-${Date.now()}.mov`;
+  const outputPath = path.join(outputDir, outputFilename);
+  const jobId = crypto.randomUUID();
+
+  // Build the remotion CLI command
+  // Assumes the Remotion bundle is either local or downloaded to a temp dir
+  // For local: use the bundle path; for remote: pass the URL directly
+  const remotionArgs = [
+    'remotion', 'render',
+    bundleUrl || process.env.REMOTION_BUNDLE_PATH || '',  // bundle entry point or URL
+    compositionId,
+    outputPath,
+    '--codec=prores',
+    `--prores-profile=${proResProfile}`,
+    '--log=verbose',
+    `--props=${JSON.stringify(JSON.stringify(inputProps))}`,
+  ].filter(Boolean);
+
+  // Spawn the render process
+  const proc = spawn('npx', remotionArgs, {
+    cwd: os.homedir(),
+    env: { ...process.env },
+    shell: true,  // Windows needs shell: true for npx
+  });
+
+  const job = {
+    id: jobId,
+    proc,
+    subscribers: new Set(),
+    status: 'rendering',
+    outputPath,
+    creditsRemaining: creditData.creditsRemaining,
+    startedAt: Date.now(),
+    progress: 0,
+  };
+  jobs.set(jobId, job);
+
+  // Parse Remotion's stdout for progress
+  let stderr = '';
+  proc.stderr.on('data', (chunk) => {
+    stderr += chunk.toString();
+  });
+
+  proc.stdout.on('data', (chunk) => {
+    const text = chunk.toString();
+    // Remotion outputs lines like: "Rendering frame 45 of 90 (50%)"
+    const match = text.match(/(\d+(\.\d+)?)%/);
+    if (match) {
+      const percent = parseFloat(match[1]);
+      job.progress = percent;
+      broadcast(job, 'progress', { percent, jobId });
+    }
+  });
+
+  proc.on('close', (code) => {
+    if (code === 0) {
+      job.status = 'done';
+      broadcast(job, 'complete', {
+        jobId,
+        outputPath,
+        creditsRemaining: creditData.creditsRemaining,
+      });
+    } else {
+      job.status = 'error';
+      broadcast(job, 'error', { jobId, error: stderr.slice(-500) || 'Render process exited with code ' + code });
+    }
+    // Clean up after 10 minutes
+    setTimeout(() => jobs.delete(jobId), 10 * 60 * 1000);
+  });
+
+  proc.on('error', (err) => {
+    job.status = 'error';
+    broadcast(job, 'error', { jobId, error: err.message });
+  });
+
+  res.json({ jobId, creditsRemaining: creditData.creditsRemaining });
+});
+
+// SSE progress stream
+app.get('/render/:jobId/progress', (req, res) => {
+  const job = jobs.get(req.params.jobId);
+  if (!job) return res.status(404).json({ error: 'Job not found' });
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders();
+
+  // If already done, send final event immediately
+  if (job.status === 'done') {
+    res.write(sseEvent('complete', { jobId: job.id, outputPath: job.outputPath, creditsRemaining: job.creditsRemaining }));
+    return res.end();
+  }
+  if (job.status === 'error') {
+    res.write(sseEvent('error', { jobId: job.id, error: 'Render failed' }));
+    return res.end();
+  }
+
+  // Send current progress immediately
+  res.write(sseEvent('progress', { percent: job.progress, jobId: job.id }));
+
+  // Subscribe to future events
+  job.subscribers.add(res);
+  req.on('close', () => job.subscribers.delete(res));
+});
+
+// Cancel a render
+app.post('/render/:jobId/cancel', (req, res) => {
+  const jobId = req.params.jobId === 'current'
+    ? [...jobs.keys()].find(id => jobs.get(id).status === 'rendering')
+    : req.params.jobId;
+
+  const job = jobs.get(jobId);
+  if (!job) return res.status(404).json({ error: 'Job not found' });
+
+  job.proc.kill('SIGTERM');
+  job.status = 'cancelled';
+  jobs.delete(jobId);
+  res.json({ ok: true });
+});
+
+// List recent jobs
+app.get('/jobs', (req, res) => {
+  const list = [...jobs.values()].map(j => ({
+    id: j.id,
+    status: j.status,
+    progress: j.progress,
+    outputPath: j.outputPath,
+    startedAt: j.startedAt,
+  }));
+  res.json(list);
+});
+
+// ─── Proxy routes (forward requests to motionease.app API) ────────────────────
+
+// Proxy: GET /compositions → motionease.app/api/desktop/compositions
+app.get('/compositions', async (req, res) => {
+  const stored = loadToken();
+  if (!stored) return res.status(401).json({ error: 'Not authenticated' });
+
+  try {
+    const apiRes = await fetch(`${MOTIONEASE_API}/api/desktop/compositions`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${stored.token}` },
+    });
+    if (!apiRes.ok) {
+      return res.status(apiRes.status).json({ error: 'Failed to fetch compositions' });
+    }
+    const data = await apiRes.json();
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: 'Internal server error: ' + err.message });
+  }
+});
+
+// Proxy: GET /bundle-url → motionease.app/api/desktop/bundle-url
+app.get('/bundle-url', async (req, res) => {
+  try {
+    const apiRes = await fetch(`${MOTIONEASE_API}/api/desktop/bundle-url`);
+    if (!apiRes.ok) {
+      return res.status(apiRes.status).json({ error: 'Failed to fetch bundle URL' });
+    }
+    const data = await apiRes.json();
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: 'Internal server error: ' + err.message });
+  }
+});
+
+// ─── SSE helper ──────────────────────────────────────────────────────────────
+
+function sseEvent(event, data) {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+function broadcast(job, event, data) {
+  const msg = sseEvent(event, data);
+  for (const sub of job.subscribers) {
+    try { sub.write(msg); } catch {}
+  }
+  if (event === 'complete' || event === 'error') {
+    for (const sub of job.subscribers) {
+      try { sub.end(); } catch {}
+    }
+    job.subscribers.clear();
+  }
+}
+
+// ─── CLI mode ─────────────────────────────────────────────────────────────────
+
+const arg = process.argv[2];
+if (arg === '--install-service') {
+  require('./install-service');
+  return;
+}
+if (arg === '--uninstall-service') {
+  require('./uninstall-service');
+  return;
+}
+
+// ─── Start ───────────────────────────────────────────────────────────────────
+
+app.listen(PORT, HOST, () => {
+  console.log(`MotionEase render server running on ${HOST}:${PORT}`);
+});
+
+// Graceful shutdown
+process.on('SIGTERM', () => {
+  for (const job of jobs.values()) {
+    try { job.proc.kill(); } catch {}
+  }
+  process.exit(0);
+});
