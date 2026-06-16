@@ -5,25 +5,31 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "test": "node --test",
     "install-service": "node install-service.js",
     "uninstall-service": "node uninstall-service.js",
     "build-exe": "pkg server.js --targets node18-win-x64 --output ../dist/motionease-server.exe"
   },
   "dependencies": {
-    "express": "^4.19.2",
-    "cors": "^2.8.5",
-    "node-windows": "^1.0.0-beta.8",
-    "remotion": "^4.0.185",
     "@remotion/cli": "^4.0.185",
-    "node-fetch": "^3.3.2",
+    "cors": "^2.8.5",
     "crypto-js": "^4.2.0",
-    "dotenv": "^16.4.5"
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "node-fetch": "^3.3.2",
+    "node-windows": "^1.0.0-beta.8",
+    "remotion": "^4.0.185"
   },
   "devDependencies": {
-    "pkg": "^5.8.1"
+    "pkg": "^5.8.1",
+    "supertest": "^7.2.2"
   },
   "pkg": {
-    "assets": ["node_modules/@remotion/**/*"],
-    "targets": ["node18-win-x64"]
+    "assets": [
+      "node_modules/@remotion/**/*"
+    ],
+    "targets": [
+      "node18-win-x64"
+    ]
   }
 }

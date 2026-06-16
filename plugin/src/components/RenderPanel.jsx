@@ -1,380 +1,443 @@
-/**
- * RenderPanel.jsx
- *
- * Main panel shown to authenticated users.
- * Lets them pick a composition, set output options, trigger a Remotion render,
- * stream progress, and auto-import the result into the active Premiere sequence.
- */
-import React, { useState, useRef, useEffect } from 'react';
-import { LOCAL_SERVER_URL } from '../config';
+import React, { useReducer, useState, useEffect, useRef, useCallback } from 'react';
+import { color, space, font, radius } from '../theme';
+import { reducer, INITIAL, isActive, canStart } from '../lib/renderMachine';
+import { parseProgress, parsePhase } from '../lib/progress';
+import {
+  parseJsonProps,
+  formatDuration,
+  estimateRemaining,
+  basename,
+  buildOutputFilename,
+} from '../lib/format';
+import { importClip, host } from '../lib/host';
+import { useToast } from './ui/Toast';
+import { Icon } from './ui/Icon';
+import {
+  Button,
+  Field,
+  Select,
+  Textarea,
+  TextInput,
+  Card,
+  ProgressRing,
+  Skeleton,
+  Badge,
+} from './ui/primitives';
 
-// UXP Premiere Pro API
-const ppro = (() => {
-  try { return require('ppro'); } catch { return null; }
-})();
+const PRORES_PROFILES = [
+  { value: 'proxy', label: 'Proxy — fastest, smallest' },
+  { value: 'light', label: 'LT — light' },
+  { value: 'standard', label: 'Standard (recommended)' },
+  { value: 'hq', label: 'HQ — high quality' },
+  { value: '4444', label: '4444 — with alpha' },
+];
 
-export default function RenderPanel({ user }) {
-  const [compositions, setCompositions] = useState([]);
+const PHASE_LABEL = {
+  bundling: 'Preparing bundle',
+  rendering: 'Rendering frames',
+  encoding: 'Encoding ProRes',
+  stitching: 'Finalising',
+};
+
+export default function RenderPanel({ api, user }) {
+  const toast = useToast();
+  const [state, dispatch] = useReducer(reducer, INITIAL);
+
+  // ── Form + metadata ──────────────────────────────────────────
+  const [compositions, setCompositions] = useState(null); // null = loading
   const [compositionId, setCompositionId] = useState('');
   const [bundleUrl, setBundleUrl] = useState('');
-  const [inputProps, setInputProps] = useState('{\n  "text": "Hello World",\n  "color": "#0070f3"\n}');
+  const [inputProps, setInputProps] = useState('{\n  "title": "Hello World",\n  "color": "#6d5efc"\n}');
   const [proResProfile, setProResProfile] = useState('standard');
   const [outputDir, setOutputDir] = useState('');
-  const [jobState, setJobState] = useState('idle'); // idle | rendering | done | error
-  const [progress, setProgress] = useState(0);
-  const [jobError, setJobError] = useState(null);
-  const [lastOutputPath, setLastOutputPath] = useState(null);
-  const [credits, setCredits] = useState(user?.creditsRemaining ?? '…');
-  const eventSourceRef = useRef(null);
+  const [credits, setCredits] = useState(user?.creditsRemaining ?? null);
+  const [history, setHistory] = useState([]);
+  const [now, setNow] = useState(Date.now());
 
-  // Fetch compositions, bundle URL, and output dir on mount
+  const esRef = useRef(null);
+
+  // ── Load compositions / bundle / output dir on mount ─────────
   useEffect(() => {
-    // Fetch compositions
-    fetch(`${LOCAL_SERVER_URL}/compositions`)
-      .then(r => r.json())
-      .then(d => {
-        setCompositions(d.compositions || []);
-        if (d.compositions?.length > 0) {
-          setCompositionId(d.compositions[0].id);
-        }
-      })
-      .catch(() => setCompositions([]));
+    let alive = true;
+    (async () => {
+      try {
+        const data = await api.compositions();
+        if (!alive) return;
+        const list = (data && data.compositions) || [];
+        setCompositions(list);
+        if (list.length) setCompositionId(list[0].id);
+      } catch {
+        if (alive) setCompositions([]);
+      }
+    })();
 
-    // Fetch bundle URL
-    fetch(`${LOCAL_SERVER_URL}/bundle-url`)
-      .then(r => r.json())
-      .then(d => setBundleUrl(d.url || ''))
-      .catch(() => {});
+    api.bundleUrl().then((d) => alive && setBundleUrl(d?.url || '')).catch(() => {});
+    api.defaultOutputDir().then((d) => alive && setOutputDir(d?.path || '')).catch(() => {});
 
-    // Fetch output dir
-    fetch(`${LOCAL_SERVER_URL}/default-output-dir`)
-      .then(r => r.json())
-      .then(d => setOutputDir(d.path || ''))
-      .catch(() => {});
-  }, []);
+    return () => {
+      alive = false;
+      if (esRef.current) esRef.current.close();
+    };
+  }, [api]);
 
-  const startRender = async () => {
-    // Validate JSON props
-    let parsedProps;
-    try {
-      parsedProps = JSON.parse(inputProps);
-    } catch {
-      setJobError('Input props must be valid JSON.');
+  // ── Live clock while a render is active (for elapsed + ETA) ───
+  useEffect(() => {
+    if (!isActive(state)) return undefined;
+    const id = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(id);
+  }, [state.status]);
+
+  const elapsedMs = state.startedAt ? (state.finishedAt || now) - state.startedAt : 0;
+  const remainingMs = isActive(state) ? estimateRemaining(state.percent, elapsedMs) : null;
+
+  // ── Start a render ───────────────────────────────────────────
+  const startRender = useCallback(async () => {
+    const parsed = parseJsonProps(inputProps);
+    if (!parsed.ok) {
+      toast.push({ tone: 'error', title: 'Invalid input props', message: parsed.error });
       return;
     }
 
-    setJobState('rendering');
-    setProgress(0);
-    setJobError(null);
-    setLastOutputPath(null);
+    dispatch({ type: 'START' });
 
+    let jobId;
     try {
-      const res = await fetch(`${LOCAL_SERVER_URL}/render`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          compositionId,
-          bundleUrl,
-          inputProps: parsedProps,
-          proResProfile,
-          outputDir: outputDir || undefined,
-          filename: `motionease-${compositionId}-${Date.now()}.mov`,
-        }),
+      const res = await api.startRender({
+        compositionId,
+        bundleUrl,
+        inputProps: parsed.value,
+        proResProfile,
+        outputDir: outputDir || undefined,
+        filename: buildOutputFilename(compositionId),
       });
-
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || 'Render request failed');
-      }
-
-      const { jobId } = await res.json();
-
-      // Open SSE stream for progress
-      const evtSource = new EventSource(`${LOCAL_SERVER_URL}/render/${jobId}/progress`);
-      eventSourceRef.current = evtSource;
-
-      evtSource.addEventListener('progress', (e) => {
-        const data = JSON.parse(e.data);
-        setProgress(Math.round(data.percent));
-      });
-
-      evtSource.addEventListener('complete', async (e) => {
-        const data = JSON.parse(e.data);
-        evtSource.close();
-        setJobState('done');
-        setProgress(100);
-        setLastOutputPath(data.outputPath);
-        setCredits(data.creditsRemaining);
-
-        // Auto-import into Premiere Pro
-        if (ppro && data.outputPath) {
-          await importToTimeline(data.outputPath);
-        }
-      });
-
-      evtSource.addEventListener('error', (e) => {
-        evtSource.close();
-        let msg = 'Render failed.';
-        try { msg = JSON.parse(e.data).error; } catch {}
-        setJobState('error');
-        setJobError(msg);
-      });
+      jobId = res.jobId;
+      if (res.creditsRemaining != null) setCredits(res.creditsRemaining);
+      dispatch({ type: 'STARTED', jobId, creditsRemaining: res.creditsRemaining });
     } catch (err) {
-      setJobState('error');
-      setJobError(err.message);
+      dispatch({ type: 'ERROR', error: err.message });
+      toast.push({ tone: 'error', title: 'Couldn’t start render', message: err.message });
+      return;
     }
-  };
 
-  const cancelRender = async () => {
-    if (eventSourceRef.current) eventSourceRef.current.close();
-    // Best-effort cancel — server will clean up the spawned process
-    await fetch(`${LOCAL_SERVER_URL}/render/current/cancel`, { method: 'POST' }).catch(() => {});
-    setJobState('idle');
-    setProgress(0);
-  };
+    // Stream progress over SSE
+    const es = new EventSource(api.progressUrl(jobId));
+    esRef.current = es;
 
-  const importToTimeline = async (filePath) => {
-    if (!ppro) return;
-    try {
-      const project = ppro.app.project;
-      // Import the file into the project bin
-      await project.importFiles(
-        [filePath],
-        false,  // suppressUI
-        project.getInsertionBin(),
-        false   // importAsNumberedStills
-      );
-
-      // Optionally insert at playhead in the active sequence
-      const seq = ppro.app.project.activeSequence;
-      if (seq) {
-        const playhead = seq.getPlayerPosition();
-        const videoTrack = seq.videoTracks[0];
-        if (videoTrack) {
-          // Find the imported clip in the project
-          const items = project.rootItem.children;
-          for (let i = 0; i < items.numItems; i++) {
-            const item = items[i];
-            if (item.getMediaPath && item.getMediaPath() === filePath) {
-              videoTrack.insertClip(item, playhead.seconds);
-              break;
-            }
-          }
-        }
+    es.addEventListener('progress', (e) => {
+      try {
+        const data = JSON.parse(e.data);
+        const percent = data.percent != null ? data.percent : parseProgress(data.line);
+        const phase = data.phase || parsePhase(data.line);
+        if (percent != null) dispatch({ type: 'PROGRESS', percent, phase });
+      } catch {
+        /* ignore malformed frame */
       }
-    } catch (err) {
-      console.error('Failed to import to timeline:', err);
-    }
-  };
+    });
 
-  const isRendering = jobState === 'rendering';
+    es.addEventListener('complete', async (e) => {
+      es.close();
+      let data = {};
+      try { data = JSON.parse(e.data); } catch {}
+      if (data.creditsRemaining != null) setCredits(data.creditsRemaining);
 
+      dispatch({ type: 'IMPORTING' });
+      const importResult = await importClip(data.outputPath);
+      dispatch({
+        type: 'COMPLETE',
+        outputPath: data.outputPath,
+        creditsRemaining: data.creditsRemaining,
+        importResult,
+      });
+
+      setHistory((h) => [
+        { id: jobId, path: data.outputPath, at: Date.now(), inserted: importResult.inserted },
+        ...h,
+      ].slice(0, 6));
+
+      if (importResult.inserted) {
+        toast.push({ tone: 'success', title: 'Imported to timeline', message: basename(data.outputPath) });
+      } else if (importResult.imported) {
+        toast.push({ tone: 'success', title: 'Added to project', message: 'Drag it onto your sequence when ready.' });
+      } else {
+        toast.push({ tone: 'info', title: 'Render complete', message: basename(data.outputPath) });
+      }
+    });
+
+    es.addEventListener('error', (e) => {
+      es.close();
+      let msg = 'The render process failed.';
+      try { msg = JSON.parse(e.data).error || msg; } catch {}
+      dispatch({ type: 'ERROR', error: msg });
+      toast.push({ tone: 'error', title: 'Render failed', message: msg });
+    });
+  }, [api, compositionId, bundleUrl, inputProps, proResProfile, outputDir, toast]);
+
+  // ── Cancel ───────────────────────────────────────────────────
+  const cancelRender = useCallback(async () => {
+    if (esRef.current) esRef.current.close();
+    await api.cancelRender(state.jobId || 'current').catch(() => {});
+    dispatch({ type: 'CANCEL' });
+    toast.push({ tone: 'info', title: 'Render cancelled' });
+  }, [api, state.jobId, toast]);
+
+  const reset = () => dispatch({ type: 'RESET' });
+
+  const active = isActive(state);
+  const compsLoading = compositions === null;
+  const noComps = Array.isArray(compositions) && compositions.length === 0;
+  const noCredits = credits === 0;
+  const canRender = canStart(state) && !!compositionId && !!bundleUrl && !noCredits;
+
+  // ── Active render view ───────────────────────────────────────
+  if (active || state.status === 'done' || state.status === 'cancelled') {
+    return (
+      <RenderProgress
+        state={state}
+        elapsedMs={elapsedMs}
+        remainingMs={remainingMs}
+        onCancel={cancelRender}
+        onReset={reset}
+        onReveal={() => host.revealFile(state.outputPath)}
+      />
+    );
+  }
+
+  // ── Form view ────────────────────────────────────────────────
   return (
-    <div style={styles.container}>
-      {/* Credits */}
-      <div style={styles.creditsRow}>
-        <span style={styles.creditsLabel}>Credits remaining:</span>
-        <span style={styles.creditsValue}>{credits}</span>
+    <div className="me-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
+      <Field label="Composition">
+        {compsLoading ? (
+          <Skeleton height={34} />
+        ) : noComps ? (
+          <EmptyComps />
+        ) : (
+          <Select value={compositionId} onChange={(e) => setCompositionId(e.target.value)}>
+            {compositions.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label || c.id}
+              </option>
+            ))}
+          </Select>
+        )}
+      </Field>
+
+      <Field label="Input props" hint="Template variables passed to your composition (JSON).">
+        <Textarea rows={5} value={inputProps} onChange={(e) => setInputProps(e.target.value)} />
+      </Field>
+
+      <div style={{ display: 'flex', gap: space.md }}>
+        <div style={{ flex: 1 }}>
+          <Field label="ProRes profile">
+            <Select value={proResProfile} onChange={(e) => setProResProfile(e.target.value)}>
+              {PRORES_PROFILES.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {p.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
       </div>
 
-      {/* Composition selector */}
-      <label style={styles.label}>Composition</label>
-      <select
-        style={styles.select}
-        value={compositionId}
-        onChange={e => setCompositionId(e.target.value)}
-        disabled={isRendering || compositions.length === 0}
-      >
-        {compositions.length === 0 ? (
-          <option disabled>Loading compositions…</option>
-        ) : (
-          compositions.map(c => (
-            <option key={c.id} value={c.id}>{c.label}</option>
-          ))
+      <Field label="Output folder" hint={outputDir ? undefined : 'Defaults to Desktop / MotionEase Renders.'}>
+        <TextInput
+          value={outputDir}
+          onChange={(e) => setOutputDir(e.target.value)}
+          placeholder="Desktop / MotionEase Renders"
+        />
+      </Field>
+
+      <div style={{ marginTop: space.sm }}>
+        <Button
+          size="lg"
+          fullWidth
+          disabled={!canRender}
+          icon={<Icon.Play size={16} />}
+          onClick={startRender}
+        >
+          {noCredits ? 'Out of credits' : 'Render locally'}
+        </Button>
+        {!bundleUrl && !compsLoading && (
+          <p style={{ fontSize: font.size.xs, color: color.textFaint, textAlign: 'center', marginTop: 6 }}>
+            Waiting for the render bundle to become available…
+          </p>
         )}
-      </select>
+      </div>
 
-      {/* Input props (JSON) */}
-      <label style={styles.label}>Input Props (JSON)</label>
-      <textarea
-        style={styles.textarea}
-        value={inputProps}
-        onChange={e => setInputProps(e.target.value)}
-        disabled={isRendering}
-        spellCheck={false}
-        rows={5}
+      {history.length > 0 && <RecentRenders history={history} onReveal={(p) => host.revealFile(p)} />}
+    </div>
+  );
+}
+
+/* ── Active render progress view ─────────────────────────────── */
+function RenderProgress({ state, elapsedMs, remainingMs, onCancel, onReset, onReveal }) {
+  const done = state.status === 'done';
+  const cancelled = state.status === 'cancelled';
+  const importing = state.status === 'importing';
+
+  const ringLabel = done ? '100%' : `${Math.round(state.percent)}%`;
+  const phaseText = importing
+    ? 'Importing to Premiere'
+    : PHASE_LABEL[state.phase] || (state.status === 'starting' ? 'Starting render' : 'Rendering');
+
+  return (
+    <div
+      className="me-fade-in"
+      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: space.lg, paddingTop: space.sm }}
+    >
+      <ProgressRing
+        percent={done ? 100 : state.percent}
+        label={done ? '' : ringLabel}
+        sublabel={done ? '' : phaseText}
       />
 
-      {/* ProRes profile */}
-      <label style={styles.label}>ProRes Profile</label>
-      <select
-        style={styles.select}
-        value={proResProfile}
-        onChange={e => setProResProfile(e.target.value)}
-        disabled={isRendering}
-      >
-        <option value="proxy">Proxy (fastest)</option>
-        <option value="standard">Standard</option>
-        <option value="hq">HQ</option>
-        <option value="4444">4444 (with alpha)</option>
-      </select>
-
-      {/* Output directory */}
-      <label style={styles.label}>Output Folder</label>
-      <input
-        style={styles.input}
-        type="text"
-        value={outputDir}
-        onChange={e => setOutputDir(e.target.value)}
-        placeholder="Default: Desktop/MotionEase Renders"
-        disabled={isRendering}
-      />
-
-      {/* Progress bar */}
-      {isRendering && (
-        <div style={styles.progressSection}>
-          <div style={styles.progressBar}>
-            <div style={{ ...styles.progressFill, width: `${progress}%` }} />
-          </div>
-          <span style={styles.progressLabel}>{progress}%</span>
-        </div>
-      )}
-
-      {/* Status messages */}
-      {jobState === 'done' && lastOutputPath && (
-        <div style={styles.successMsg}>
-          ✅ Render complete! Imported to timeline.
-          <br />
-          <span style={styles.filePath}>{lastOutputPath}</span>
-        </div>
-      )}
-      {jobState === 'error' && jobError && (
-        <div style={styles.errorMsg}>❌ {jobError}</div>
-      )}
-
-      {/* Action buttons */}
-      <div style={styles.buttonRow}>
-        {isRendering ? (
-          <button style={styles.cancelBtn} onClick={cancelRender}>
-            Cancel Render
-          </button>
-        ) : (
-          <button
-            style={styles.renderBtn}
-            onClick={startRender}
-            disabled={credits === 0 || !bundleUrl || !compositionId}
+      {done ? (
+        <div style={{ textAlign: 'center' }}>
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 44,
+              height: 44,
+              borderRadius: '50%',
+              background: color.successSoft,
+              color: color.success,
+              marginTop: -92,
+            }}
           >
-            {credits === 0 ? 'No Credits' : '▶ Render Locally'}
-          </button>
+            <Icon.Check size={24} />
+          </span>
+          <div style={{ fontSize: font.size.xl, fontWeight: font.weight.semibold, color: color.text, marginTop: space.lg }}>
+            Render complete
+          </div>
+          <div style={{ fontSize: font.size.sm, color: color.textMuted, marginTop: 2 }}>
+            {state.importResult?.inserted
+              ? 'Placed on your timeline at the playhead.'
+              : state.importResult?.imported
+              ? 'Added to your project bin.'
+              : 'Saved to your output folder.'}
+            {' · '}
+            {formatDuration(elapsedMs)}
+          </div>
+        </div>
+      ) : cancelled ? (
+        <div style={{ textAlign: 'center', marginTop: -88 }}>
+          <div style={{ fontSize: font.size.xl, fontWeight: font.weight.semibold, color: color.text, marginTop: 96 }}>
+            Render cancelled
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', gap: space.xl, color: color.textMuted, fontSize: font.size.md }}>
+          <Stat label="Elapsed" value={formatDuration(elapsedMs)} />
+          <Stat label="Remaining" value={remainingMs == null ? '—' : `~${formatDuration(remainingMs)}`} />
+        </div>
+      )}
+
+      {state.outputPath && done && (
+        <Card style={{ width: '100%', display: 'flex', alignItems: 'center', gap: space.sm }}>
+          <Icon.Film size={16} />
+          <span
+            style={{
+              flex: 1,
+              fontSize: font.size.sm,
+              color: color.textMuted,
+              fontFamily: font.mono,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {basename(state.outputPath)}
+          </span>
+        </Card>
+      )}
+
+      <div style={{ display: 'flex', gap: space.sm, width: '100%' }}>
+        {done || cancelled ? (
+          <>
+            {done && (
+              <Button variant="subtle" icon={<Icon.Folder size={15} />} onClick={onReveal} style={{ flex: 1 }}>
+                Reveal file
+              </Button>
+            )}
+            <Button icon={<Icon.Play size={15} />} onClick={onReset} style={{ flex: 1 }}>
+              Render another
+            </Button>
+          </>
+        ) : (
+          <Button variant="danger" fullWidth icon={<Icon.X size={15} />} onClick={onCancel} disabled={importing}>
+            {importing ? 'Importing…' : 'Cancel render'}
+          </Button>
         )}
       </div>
     </div>
   );
 }
 
-const styles = {
-  container: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 8,
-  },
-  creditsRow: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    background: '#2a2a2a',
-    borderRadius: 4,
-    padding: '6px 10px',
-    marginBottom: 4,
-  },
-  creditsLabel: { color: '#888', fontSize: 11 },
-  creditsValue: { color: '#4ade80', fontWeight: 600, fontSize: 12 },
-  label: { color: '#ccc', fontSize: 11, marginTop: 4 },
-  select: {
-    background: '#2a2a2a',
-    border: '1px solid #444',
-    color: '#e8e8e8',
-    borderRadius: 4,
-    padding: '6px 8px',
-    width: '100%',
-    fontSize: 12,
-  },
-  textarea: {
-    background: '#1a1a1a',
-    border: '1px solid #444',
-    color: '#e8e8e8',
-    borderRadius: 4,
-    padding: '6px 8px',
-    width: '100%',
-    fontSize: 11,
-    fontFamily: 'monospace',
-    resize: 'vertical',
-  },
-  input: {
-    background: '#2a2a2a',
-    border: '1px solid #444',
-    color: '#e8e8e8',
-    borderRadius: 4,
-    padding: '6px 8px',
-    width: '100%',
-    fontSize: 12,
-  },
-  progressSection: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 8,
-  },
-  progressBar: {
-    flex: 1,
-    height: 6,
-    background: '#333',
-    borderRadius: 3,
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    background: '#0070f3',
-    transition: 'width 0.3s ease',
-  },
-  progressLabel: { color: '#888', fontSize: 11, minWidth: 30 },
-  successMsg: {
-    background: '#0d2d0d',
-    border: '1px solid #2a6b2a',
-    borderRadius: 4,
-    padding: '8px 10px',
-    fontSize: 11,
-    color: '#4ade80',
-    lineHeight: 1.6,
-  },
-  filePath: { color: '#888', wordBreak: 'break-all' },
-  errorMsg: {
-    background: '#2d0d0d',
-    border: '1px solid #6b2a2a',
-    borderRadius: 4,
-    padding: '8px 10px',
-    fontSize: 11,
-    color: '#ff6b6b',
-  },
-  buttonRow: { marginTop: 8 },
-  renderBtn: {
-    background: '#0070f3',
-    color: '#fff',
-    border: 'none',
-    borderRadius: 6,
-    padding: '10px 0',
-    width: '100%',
-    fontSize: 13,
-    fontWeight: 600,
-    cursor: 'pointer',
-  },
-  cancelBtn: {
-    background: '#3a1010',
-    color: '#ff8888',
-    border: '1px solid #6b2a2a',
-    borderRadius: 6,
-    padding: '10px 0',
-    width: '100%',
-    fontSize: 13,
-    cursor: 'pointer',
-  },
-};
+function Stat({ label, value }) {
+  return (
+    <div style={{ textAlign: 'center' }}>
+      <div style={{ fontSize: font.size.xs, color: color.textFaint, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+        {label}
+      </div>
+      <div style={{ fontSize: font.size.xl, fontWeight: font.weight.semibold, color: color.text, fontVariantNumeric: 'tabular-nums' }}>
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function EmptyComps() {
+  return (
+    <Card style={{ textAlign: 'center', padding: space.lg }}>
+      <div style={{ color: color.textMuted, fontSize: font.size.md }}>No compositions yet</div>
+      <div style={{ color: color.textFaint, fontSize: font.size.sm, marginTop: 4 }}>
+        Create a template on motionease.app to see it here.
+      </div>
+    </Card>
+  );
+}
+
+function RecentRenders({ history, onReveal }) {
+  return (
+    <div style={{ marginTop: space.lg }}>
+      <div style={{ fontSize: font.size.sm, fontWeight: font.weight.semibold, color: color.textMuted, marginBottom: space.sm }}>
+        Recent renders
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {history.map((h) => (
+          <div
+            key={h.id}
+            onClick={() => onReveal(h.path)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: space.sm,
+              padding: '7px 10px',
+              background: color.surface,
+              border: `1px solid ${color.border}`,
+              borderRadius: radius.md,
+              cursor: 'pointer',
+            }}
+          >
+            <Icon.Film size={14} />
+            <span
+              style={{
+                flex: 1,
+                fontSize: font.size.sm,
+                color: color.textMuted,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {basename(h.path)}
+            </span>
+            {h.inserted && <Badge tone="success">on timeline</Badge>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
