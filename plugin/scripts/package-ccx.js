@@ -9,7 +9,11 @@ const path = require('path');
 
 const OUTPUT_CCX = path.resolve(__dirname, '../../dist/motionease-plugin.ccx');
 const PLUGIN_DIR = path.resolve(__dirname, '..');
-const IGNORE = ['node_modules', 'src', 'scripts', 'package-lock.json', 'webpack.config.js', '.DS_Store'];
+const IGNORE = [
+  'node_modules', 'src', 'scripts', 'test', 'coverage',
+  'package-lock.json', 'webpack.config.js',
+  'babel.config.js', 'jest.config.js', '.DS_Store',
+];
 
 fs.mkdirSync(path.dirname(OUTPUT_CCX), { recursive: true });
 

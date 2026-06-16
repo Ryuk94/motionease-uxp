@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+
+# Test + build output
+coverage/
+plugin/dist/
+
+# Logs / OS cruft
+*.log
+.DS_Store
+Thumbs.db
+
+# Local env overrides (the committed local-server/.env is intentional boilerplate)
+.env.local

@@ -7,6 +7,12 @@ MotionEase UXP is a Windows-first Premiere Pro companion project with two parts:
 
 The repo is organized to keep the panel, server, and installer separate so each piece can be built and tested independently.
 
+The UXP panel ships a polished, component-driven UI (design tokens, circular
+render progress, live ETA, toasts, render history) and is backed by an
+**autonomous test suite** — 70 tests covering the panel logic and the render
+server with the Premiere host and child processes mocked. See
+[`TESTING.md`](TESTING.md).
+
 ## Repository Layout
 
 - `plugin/` - UXP panel source, manifest, and packaging scripts
@@ -37,7 +43,14 @@ Build the UXP package:
 ```powershell
 cd plugin
 npm install
-npm run package
+npm run package   # generates icons, bundles, and zips the .ccx
+```
+
+## Test
+
+```bash
+cd plugin        && npm run verify   # tests + production build
+cd local-server  && npm test         # render-server integration tests
 ```
 
 Compile the installer:

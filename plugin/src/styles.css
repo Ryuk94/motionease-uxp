@@ -1,0 +1,133 @@
+/* styles.css — global styles + keyframe animations.
+ * UXP is Chromium-based, so standard CSS animations work. Inline style objects
+ * can't declare @keyframes, so anything animated lives here. */
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  font-family: 'Adobe Clean', 'Inter', 'Segoe UI', system-ui, sans-serif;
+  background: #161617;
+  color: #ececf1;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Custom scrollbar — matches the panel chrome */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #34343b;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #42424a;
+}
+
+/* ── Keyframes ─────────────────────────────────────────────── */
+@keyframes me-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes me-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes me-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes me-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes me-shimmer {
+  0% {
+    background-position: -240px 0;
+  }
+  100% {
+    background-position: 240px 0;
+  }
+}
+
+@keyframes me-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(109, 94, 252, 0.0);
+  }
+  50% {
+    box-shadow: 0 0 18px 0 rgba(109, 94, 252, 0.35);
+  }
+}
+
+/* ── Utility animation classes ─────────────────────────────── */
+.me-spin {
+  animation: me-spin 0.8s linear infinite;
+}
+.me-fade-in {
+  animation: me-fade-in 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.me-pulse {
+  animation: me-pulse 1.4s ease-in-out infinite;
+}
+
+/* Skeleton shimmer */
+.me-skeleton {
+  background: linear-gradient(90deg, #232327 25%, #2c2c31 50%, #232327 75%);
+  background-size: 480px 100%;
+  animation: me-shimmer 1.3s linear infinite;
+  border-radius: 6px;
+}
+
+/* Focus ring for keyboard users */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid rgba(109, 94, 252, 0.55);
+  outline-offset: 1px;
+}
+
+/* Remove the ugly default focus glow on click, keep it for keyboard */
+button:focus:not(:focus-visible),
+input:focus:not(:focus-visible),
+textarea:focus:not(:focus-visible),
+select:focus:not(:focus-visible) {
+  outline: none;
+}
